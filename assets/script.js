@@ -675,7 +675,7 @@
     });
 
     prevBtn.style.display = currentStep === 1 ? "none" : "inline-block";
-    nextBtn.style.display = currentStep === TOTAL_STEPS ? "none" : "inline-block";
+    nextBtn.style.display = currentStep === TOTAL_STEPS ? "none" : "inline-flex";
     submitBtn.style.display = currentStep === TOTAL_STEPS ? "inline-block" : "none";
     updateNextButton();
   }

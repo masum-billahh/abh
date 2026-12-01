@@ -531,22 +531,23 @@ button.submit:disabled,
 
 /* Spinner inside the Continue button while the address is being verified */
 .actions .next {
-  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
 }
 
 .actions .next .btn-spinner {
   display: none;
+  flex: none;
   width: 16px;
   height: 16px;
+  margin-left: 8px;
+  vertical-align: middle;
   stroke: currentColor;
   animation: spin 0.8s linear infinite;
 }
 
 .actions .next.is-loading .btn-spinner {
-  display: block;
+  display: inline-block;
 }
 
 /* --------------------------------------------------
