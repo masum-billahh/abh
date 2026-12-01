@@ -46,9 +46,7 @@
   "address_check_failed": "The address could not be checked right now. Please try again later or call us: {phone}",
   "address_checking": "The address is still being checked. Please wait a moment.",
   "address_not_found_title": "Address not found?",
-  "address_not_found_text": "P.O. Box address and sometimes other addresses are not supported by the Swiss Post.
-Here are the alternatives: Stick the prepaid return label on the package and either bring it to the post yourself, order a pickup via Post App or kindly ask your postman on the next delivery whether he can take the prepaid parcel – they usually do.
-If you have questions, call us at {phone}.",
+  "address_not_found_text": "P.O. Box address and sometimes other addresses are not supported by the Swiss Post.\nHere are the alternatives: Stick the prepaid return label on the package and either bring it to the post yourself, order a pickup via Post App or kindly ask your postman on the next delivery whether he can take the prepaid parcel – they usually do.\nIf you have questions, call us at {phone}.",
   "err_summary_missing": "Please fill in the highlighted fields.",
   "err_summary_with_phone": "Please check the highlighted fields. Need help? Call us: {phone}",
   "err_first_name_missing": "Please enter your first name.",

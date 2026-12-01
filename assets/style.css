@@ -746,4 +746,5 @@ button.submit:disabled,
 
 .address-help-text {
   margin: 0;
+  white-space: pre-line; /* show the \n line breaks from the language files */
 }
