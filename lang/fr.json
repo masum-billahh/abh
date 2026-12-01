@@ -46,7 +46,7 @@
   "address_check_failed": "L'adresse n'a pas pu être vérifiée pour le moment. Veuillez réessayer plus tard ou nous appeler : {phone}",
   "address_checking": "L'adresse est encore en cours de vérification. Veuillez patienter un instant.",
   "address_not_found_title": "Adresse introuvable ?",
-  "address_not_found_text": "Votre adresse est-elle une case postale ? Dans ce cas, l'enlèvement ne fonctionne malheureusement pas. Certaines autres adresses ne sont pas non plus prises en charge par la Poste suisse. Le plus simple est de déposer le colis vous-même à la poste, ou de coller l'étiquette de retour fournie sur la boîte et de demander au facteur s'il peut emporter le colis déjà affranchi – c'est en général possible. Pour toute question, appelez-nous au {phone}.",
+  "address_not_found_text": "Les adresses de type case postale et parfois certaines autres adresses ne sont pas prises en charge par la Poste suisse. Voici les alternatives : Collez l'étiquette de retour déjà affranchie sur le colis, puis déposez-le vous-même dans un bureau de poste, commandez un enlèvement via l'application Post ou demandez gentiment à votre facteur, lors de sa prochaine livraison, s'il peut emporter le colis déjà affranchi – c'est généralement possible. Pour toute question, appelez-nous au {phone}.",
   "err_summary_missing": "Veuillez remplir les champs en surbrillance.",
   "err_summary_with_phone": "Veuillez vérifier les champs en surbrillance. Besoin d'aide ? Appelez-nous : {phone}",
   "err_first_name_missing": "Veuillez saisir votre prénom.",

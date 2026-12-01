@@ -261,6 +261,7 @@
 
     if (state === "none") {
       statusMessage.textContent = "";
+      updateNextButton();
       return;
     }
 
@@ -270,6 +271,7 @@
     if (state === "valid" || state === "invalid") {
       statusMessage.classList.add(state);
     }
+    updateNextButton();
   }
 
   /** "Schwimmbadweg 1, 9104 Waldstatt" - one label format for the whole flow. */
@@ -500,6 +502,8 @@
         addressInput.value = formatAddressLabel(Object.assign({}, address, { city }));
         addressValidated = true;
         setAddressStatus("valid", STRINGS.address_valid || "");
+        // Start loading the dates now, so step 2 is usually ready instantly.
+        loadPickupOptions();
       } else if (data.valid) {
         // Matched but without a building key: pickup dates can't be looked up.
         setAddressStatus("invalid", STRINGS.not_deliverable || STRINGS.address_invalid || "");
@@ -587,9 +591,18 @@
     pickupPlaceSelect.innerHTML = '<option value="">' + (STRINGS.choose_place || "") + "</option>";
   }
 
+  // house_key currently being fetched (prefetch or step-2 load), "" if none.
+  let pickupInflightKey = "";
+
   async function loadPickupOptions() {
     const key = hidden.house_key.value;
+    if (!key) return;
+    // Already loaded or already loading for this exact address: nothing to do.
+    if (key === pickupOptionsKey && pickupOptionsLoaded) return;
+    if (key === pickupInflightKey) return;
+
     const seq = ++pickupSeq;
+    pickupInflightKey = key;
     resetPickupOptions();
     pickupLoading.style.display = "block";
     pickupError.style.display = "none";
@@ -618,6 +631,7 @@
       });
 
       pickupLoading.style.display = "none";
+      pickupInflightKey = "";
 
       if (!(data.dates || []).length && !(data.places || []).length) {
         pickupError.style.display = "block";
@@ -627,12 +641,30 @@
       }
     } catch (err) {
       if (seq !== pickupSeq) return;
+      pickupInflightKey = "";
       pickupLoading.style.display = "none";
       pickupError.style.display = "block";
     }
   }
 
   // ---------- Step navigation ----------
+
+  /**
+   * Step 1: "Continue" is only usable once the address is verified; while the
+   * check runs it shows a spinner. Other steps: always enabled.
+   */
+  function updateNextButton() {
+    let enabled = true;
+    let loading = false;
+    if (currentStep === 1) {
+      loading = statusIcon.classList.contains("loading");
+      enabled = addressValidated && !!hidden.house_key.value && !loading;
+    }
+    nextBtn.disabled = !enabled;
+    nextBtn.setAttribute("aria-disabled", String(!enabled));
+    nextBtn.classList.toggle("is-loading", loading);
+    nextBtn.setAttribute("aria-busy", String(loading));
+  }
 
   function updateStepUI() {
     panels.forEach((p) => p.classList.toggle("active", Number(p.dataset.panel) === currentStep));
@@ -645,6 +677,7 @@
     prevBtn.style.display = currentStep === 1 ? "none" : "inline-block";
     nextBtn.style.display = currentStep === TOTAL_STEPS ? "none" : "inline-block";
     submitBtn.style.display = currentStep === TOTAL_STEPS ? "inline-block" : "none";
+    updateNextButton();
   }
 
       function validateStep1() {
@@ -729,9 +762,11 @@
     clearFieldErrors();
 
     if (currentStep === 1) {
-      if (!validateStep1()) return;
+      if (nextBtn.disabled || !validateStep1()) return;
       currentStep = 2;
       updateStepUI();
+      // Normally already prefetched (or still in flight); this only starts a
+      // load if the prefetch failed or the address changed since.
       if (!pickupOptionsLoaded || pickupOptionsKey !== hidden.house_key.value) {
         await loadPickupOptions();
       }

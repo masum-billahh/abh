@@ -138,7 +138,10 @@
 
     <div class="actions">
       <button type="button" class="prev" id="prev-btn" data-i18n="previous"></button>
-      <button type="button" class="next" id="next-btn" data-i18n="next"></button>
+      <button type="button" class="next" id="next-btn" disabled aria-disabled="true">
+        <svg class="btn-spinner" viewBox="0 0 24 24" fill="none" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke-dasharray="42" stroke-dashoffset="14"></circle></svg>
+        <span id="next-label" data-i18n="next"></span>
+      </button>
       <button type="submit" class="submit" id="submit-btn" style="display:none;" data-i18n="submit"></button>
       
     </div>
