@@ -513,19 +513,22 @@ button.submit:active,
 }
 
 button.submit:disabled,
-.actions .next:disabled {
+.actions .next:disabled,
+.actions .next[aria-disabled="true"] {
   background: var(--line);
   border-color: var(--line);
   color: var(--muted);
   cursor: not-allowed;
 }
 
-.actions .next:disabled:hover {
+.actions .next:disabled:hover,
+.actions .next[aria-disabled="true"]:hover {
   background: var(--line);
   border-color: var(--line);
 }
 
-.actions .next:disabled:active {
+.actions .next:disabled:active,
+.actions .next[aria-disabled="true"]:active {
   transform: none;
 }
 

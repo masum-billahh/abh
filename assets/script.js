@@ -75,11 +75,18 @@
     clearFormError();
   }
 
-  function setFieldError(input, message) {
+  /** Highlights the field only; the reason is already shown elsewhere (e.g. the message under the address field). */
+  function markFieldInvalid(input) {
     const field = input.closest(".field");
     if (!field) return;
     field.classList.add("has-error");
     input.setAttribute("aria-invalid", "true");
+  }
+
+  function setFieldError(input, message) {
+    const field = input.closest(".field");
+    if (!field) return;
+    markFieldInvalid(input);
     const p = document.createElement("p");
     p.className = "field-error";
     setMessage(p, message);
@@ -87,14 +94,18 @@
   }
 
   /**
-   * errors: [{ input, message, kind: "missing" | "invalid" }]
+   * errors: [{ input, message, kind: "missing" | "invalid", inline?: true }]
    * Highlights every failing field and shows one summary. The phone link is
    * only added when something other than "field missing" is wrong.
+   * inline: the reason is already visible next to the field, so the field is only
+   * highlighted and gets no second message. The summary below the form stays.
    */
   function reportErrors(errors) {
     clearFieldErrors();
     if (!errors.length) return true;
-    errors.forEach((e) => setFieldError(e.input, e.message));
+    errors.forEach((e) => (e.inline ? markFieldInvalid(e.input) : setFieldError(e.input, e.message)));
+    // The summary (with the phone link when something is wrong beyond "missing")
+    // always stays, inline errors included.
     const onlyMissing = errors.every((e) => e.kind === "missing");
     setMessage(formError, onlyMissing ? STRINGS.err_summary_missing : STRINGS.err_summary_with_phone);
     formErrorKind = "validation";
@@ -236,11 +247,110 @@
   // Suggestion waiting for the user to pick one of its house numbers.
   let pendingAddress = null;
 
+  // ---- Typed addresses (not in the suggestion list) ----------------------
+  // If no suggestion fits, the customer just types the full address. When
+  // they stop typing (pause / leave the field / Enter) the typed text is sent
+  // straight to Swiss Post. A house number is optional here: if Post returns
+  // a house key the address is fine (e.g. "Kloster Fahr, 8109").
+  const TYPED_IDLE_MS = 2000;
+  let typedTimer = null;
+  // The address being checked came from typed text (house number may be empty).
+  let currentIsTyped = false;
+  // Verified label from a pause-check while the customer is still in the field.
+  // The input text is NOT rewritten under their fingers; it is applied on blur / Continue.
+  let deferredLabel = "";
+  function applyDeferredLabel() {
+    if (deferredLabel && addressValidated) addressInput.value = deferredLabel;
+    deferredLabel = "";
+  }
+  // The dropdown currently shows city candidates for a typed zip.
+  let cityPickerShown = false;
+  // Swiss Post answers by address, so repeated checks cost no extra API call.
+  const validationCache = new Map();
+  // City names per zip (MapTiler), so the pause-check can tell a finished city from half a city.
+  const zipCityCache = new Map();
+  // The input text the suggestion list was built for (Enter must not pick from a stale list).
+  let renderedQuery = "";
+  // Continue was clicked while the address check was still running: go on once it is done.
+  let pendingContinue = false;
+  // The Continue handler is working (check + step change); further clicks are ignored.
+  let continueRunning = false;
+
+  /** "St. Gallen" / "Sankt Gallen" / "Zürich" -> comparable form. */
+  function normCity(value) {
+    return String(value || "")
+      .toLowerCase()
+      .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+      .replace(/\b(sankt|saint|sainte|st|ste)\b\.?/g, "st")
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+  }
+
+  // "Bahnhofstrasse 12a, 9000 St. Gallen" / "Rue X 5-7 1003 Lausanne" / "Kloster Fahr, 8109"
+  // street, optional house number, 4-digit zip, optional city.
+  const TYPED_ADDRESS_RE =
+    /^(.+?)(?:\s+(\d{1,4}\s?[a-zA-Z]?(?:\s?[-\u2013\/]\s?\d{1,4}\s?[a-zA-Z]?)?))?(?:\s*,\s*|\s+)(?:CH[-\s])?(\d{4})(?:\s+(.+))?$/i;
+
+  /** Free text -> {street, house_number, zip, city, country} or null when there is no street + zip yet. */
+  function parseTypedAddress(text) {
+    const clean = String(text || "").trim().replace(/\s+/g, " ");
+    const m = clean.match(TYPED_ADDRESS_RE);
+    if (!m) return null;
+    const street = m[1].replace(/[,\s]+$/, "");
+    if (!street) return null;
+    return {
+      street,
+      house_number: (m[2] || "").replace(/\s+/g, ""),
+      zip: m[3],
+      city: (m[4] || "").replace(/^[,\s]+|[,\s]+$/g, ""),
+      country: "CH",
+    };
+  }
+
+  /** City names for a 4-digit zip via MapTiler (already allowed in the CSP). [] when nothing found. */
+  async function lookupCitiesByZip(zip) {
+    if (zipCityCache.has(zip)) return zipCityCache.get(zip);
+    const url =
+      "https://api.maptiler.com/geocoding/" + encodeURIComponent(zip) + ".json?" +
+      new URLSearchParams({
+        key: window.MAPTILER_KEY || "",
+        country: "ch",
+        language: LANG,
+        limit: "5",
+        types: "postal_code",
+      });
+    try {
+      const res = await fetch(url);
+      if (!res.ok) return [];
+      const data = await res.json();
+      const names = [];
+      const add = (n) => {
+        n = String(n || "").replace(zip, "").replace(/^[,\s]+|[,\s]+$/g, "");
+        if (n && !/^\d+$/.test(n) && names.indexOf(n) === -1) names.push(n);
+      };
+      (data.features || []).forEach((f) => {
+        const ctx = Array.isArray(f.context) ? f.context : [];
+        ["municipality", "locality", "place"].forEach((prefix) => {
+          const hit = ctx.find((c) => typeof c.id === "string" && c.id.indexOf(prefix + ".") === 0);
+          if (hit) add(hit.text);
+        });
+        add(f.text);
+        // "3172 Niederwangen, Köniz, Bern" -> first part after the zip
+        if (f.place_name) add(String(f.place_name).split(",")[0]);
+      });
+      if (names.length) zipCityCache.set(zip, names);
+      return names;
+    } catch (err) {
+      return [];
+    }
+  }
+
   function clearSuggestions() {
     suggestBox.innerHTML = "";
     suggestBox.classList.remove("show");
     currentSuggestions = [];
     activeIndex = -1;
+    renderedQuery = "";
   }
 
   function clearHiddenFields() {
@@ -327,15 +437,21 @@
     return numbers;
   }
 
-  async function selectSuggestion(item) {
+  async function selectSuggestion(item, opts) {
+    opts = opts || {};
     const seq = ++validationSeq;
     addressValidated = false;
     clearNumberChoices();
-    clearSuggestions();
+    // An automatic check (typing pause) must not take the choices away from the
+    // customer: the list stays until the address is verified or something is picked.
+    if (!opts.silent) clearSuggestions();
+    cityPickerShown = false;
     setHidden(item);
-    addressInput.value = item.label;
+    currentIsTyped = !!(opts.typed || item.typed);
+    if (!opts.keepText) addressInput.value = item.label; // typed text stays as typed
 
-    if (!String(item.house_number).trim()) {
+    // Suggestions from the list need a house number; typed addresses may go without.
+    if (!String(item.house_number).trim() && !currentIsTyped) {
       setAddressStatus("invalid", STRINGS.house_number_missing || "House number is missing.");
       return;
     }
@@ -344,8 +460,7 @@
     // Swiss Post only knows the single numbers, so let the user pick theirs.
     const range = expandHouseNumberRange(item.house_number);
     if (!range) {
-      validateAddress(item);
-      return;
+      return validateAddress(item, opts);
     }
 
     setAddressStatus("loading", STRINGS.validating || "");
@@ -369,11 +484,11 @@
 
     const choices = existing.length ? existing : range;
     if (choices.length === 1) {
-      validateAddress(withHouseNumber(item, choices[0]));
-      return;
+      return validateAddress(withHouseNumber(item, choices[0]), opts);
     }
 
     setAddressStatus("none");
+    clearSuggestions(); // the house-number buttons take over
     pendingAddress = item;
     choices.forEach((number) => {
       const btn = document.createElement("button");
@@ -418,6 +533,7 @@
       if (!res.ok) throw new Error("bad_response");
       const data = await res.json();
 	  if (query !== addressInput.value.trim()) return; // outdated response
+      if (cityPickerShown || addressValidated) return; // city choices / verified address stay as they are
 
       // MapTiler's `municipality.*` is the commune; `place.*` is only a
       // neighbourhood/hamlet, so it is the last resort.
@@ -451,9 +567,11 @@
         .filter(Boolean);
 
       renderSuggestions(suggestions);
-	  // Nothing found for a reasonably complete query: explain + offer the way out.
+      renderedQuery = query;
+      // Nothing found for a reasonably complete query: explain + offer the way out.
       // 8 = minimum characters before we conclude "not found"; tune as needed.
-      if (!suggestions.length && query.length >= 8) {
+      // A typed full address is checked by Swiss Post once the customer stops typing instead.
+      if (!suggestions.length && query.length >= 8 && !parseTypedAddress(query)) {
         setAddressStatus("none");
         showAddressHelp(true);
       }
@@ -462,12 +580,34 @@
     }
   }
 
-  async function validateAddress(address) {
+  /**
+   * A finished check that did not verify the address always tells the customer,
+   * also after the automatic check following a typing pause: that check only runs
+   * once the city is a real city for the zip, so staying silent would just leave
+   * the customer waiting (it used to, e.g. after fixing a spacing in a street
+   * that still had no house number).
+   */
+  function reportFailure(address, technical) {
+    if (technical) {
+      // Not the customer's fault: apologise + phone number.
+      setAddressStatus("invalid", STRINGS.address_check_failed || STRINGS.address_invalid || "");
+    } else if (!String(address.house_number).trim()) {
+      // Typed without a number: that is the real reason, not "not supported by Swiss Post".
+      setAddressStatus("invalid", STRINGS.house_number_missing || "House number is missing.");
+    } else {
+      // Address not supported by Swiss Post: explanation + solution (3ai).
+      setAddressStatus("invalid", STRINGS.not_deliverable || STRINGS.address_invalid || "");
+      showAddressHelp(true);
+    }
+  }
+
+  async function validateAddress(address, opts) {
+    opts = opts || {};
     const seq = ++validationSeq;
     addressValidated = false;
     hidden.house_key.value = "";
 
-    if (!String(address.house_number).trim()) {
+    if (!String(address.house_number).trim() && !currentIsTyped) {
       setAddressStatus("invalid", STRINGS.house_number_missing || "House number is missing.");
       return;
     }
@@ -475,22 +615,30 @@
     setAddressStatus("loading", STRINGS.validating || "");
 
     try {
-      const res = await fetch(API + "/validate-address", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          // Swiss Post requires the name keys, but company mode sends them empty.
-          first_name: getCustomerType() === "company" ? "" : document.getElementById("first_name").value,
-          last_name: getCustomerType() === "company" ? "" : document.getElementById("last_name").value,
-          street: address.street,
-          house_number: address.house_number,
-          zip: address.zip,
-          city: address.city,
-          country: address.country,
-        }),
-      });
+      const payload = {
+        // Swiss Post requires the name keys, but company mode sends them empty.
+        first_name: getCustomerType() === "company" ? "" : document.getElementById("first_name").value,
+        last_name: getCustomerType() === "company" ? "" : document.getElementById("last_name").value,
+        street: address.street,
+        house_number: address.house_number,
+        zip: address.zip,
+        city: address.city,
+        country: address.country,
+      };
+      const cacheKey = JSON.stringify(payload).toLowerCase();
 
-      const data = await res.json();
+      let data = validationCache.get(cacheKey);
+      if (!data) {
+        const res = await fetch(API + "/validate-address", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        data = await res.json();
+        const isTechnical = !data.valid &&
+          ["rate_limited", "auth_failed", "validation_unreachable"].indexOf(data.message) !== -1;
+        if (!isTechnical) validationCache.set(cacheKey, data);
+      }
       if (seq !== validationSeq) return; // user typed or picked something else meanwhile
 
       if (data.valid && data.houseKey) {
@@ -499,41 +647,129 @@
         const city = data.city || address.city;
         hidden.city.value = city;
         hidden.house_key.value = data.houseKey;
-        addressInput.value = formatAddressLabel(Object.assign({}, address, { city }));
+        const label = formatAddressLabel(Object.assign({}, address, { city }));
+        // Pause-check while the customer is still in the field: don't touch their text.
+        const defer = !!opts.silent && document.activeElement === addressInput;
+        if (defer) deferredLabel = label;
+        else { addressInput.value = label; deferredLabel = ""; }
         addressValidated = true;
-        setAddressStatus("valid", STRINGS.address_valid || "");
+        clearSuggestions(); // verified: nothing left to choose
+        setAddressStatus("valid", defer
+          ? (STRINGS.address_valid || "") + ": " + label
+          : (STRINGS.address_valid || ""));
         // Start loading the dates now, so step 2 is usually ready instantly.
         loadPickupOptions();
       } else if (data.valid) {
         // Matched but without a building key: pickup dates can't be looked up.
-        setAddressStatus("invalid", STRINGS.not_deliverable || STRINGS.address_invalid || "");
-        showAddressHelp(true);
+        reportFailure(address, false);
       } else {
         const technical = ["rate_limited", "auth_failed", "validation_unreachable"].indexOf(data.message) !== -1;
-        if (technical) {
-          // Not the customer's fault: apologise + phone number.
-          setAddressStatus("invalid", STRINGS.address_check_failed || STRINGS.address_invalid || "");
-        } else {
-          // Address not supported by Swiss Post: explanation + solution (3ai).
-          setAddressStatus("invalid", STRINGS.not_deliverable || STRINGS.address_invalid || "");
-          showAddressHelp(true);
-        }
+        reportFailure(address, technical);
       }
     } catch (err) {
       if (seq !== validationSeq) return;
-      setAddressStatus("invalid", STRINGS.address_check_failed || STRINGS.address_invalid || "");
+      reportFailure(address, true);
     }
   }
 
+  /**
+   * The customer typed the whole address instead of picking a suggestion.
+   * trigger: "pause" (only runs for a complete address; a failed check is reported), "blur" (quiet: never complains about
+   * unfinished text, never opens the city picker) or "enter" (Enter key / Continue).
+   */
+  async function submitTypedAddress(trigger) {
+    clearTimeout(typedTimer);
+    if (addressValidated || pendingAddress) return;
+    if (statusIcon.classList.contains("loading")) return;
+    const text = addressInput.value.trim();
+    if (!text) return;
+
+    // The automatic check only runs while the customer types at the END of the text
+    // (the city). With the caret further left they are editing the street or house
+    // number ("1" on its way to "12"): don't guess, wait for Enter / leaving the field / Continue.
+    if (trigger === "pause" && addressInput.selectionStart !== addressInput.value.length) return;
+
+    const parsed = parseTypedAddress(text);
+    if (!parsed) {
+      // Only an explicit Enter / Continue complains about unfinished text. Merely
+      // leaving the field (blur) stays quiet; Continue reports it later anyway.
+      if (trigger === "enter" && text.length >= 3) {
+        setAddressStatus("invalid", STRINGS.address_incomplete || "");
+      }
+      return;
+    }
+    // Pause-check only for addresses that already carry a plausible city; a bare zip
+    // (or half a city name) waits for Enter / leaving the field / Continue.
+    if (trigger === "pause" && (!parsed.city || parsed.city.length < 3)) return;
+
+    // ...and only when that city is a real city for this zip. This keeps half-typed
+    // names ("Sankt" of "Sankt Gallen") away from Swiss Post.
+    if (trigger === "pause") {
+      const seqBefore = validationSeq;
+      const known = await lookupCitiesByZip(parsed.zip);
+      if (seqBefore !== validationSeq || addressValidated || pendingAddress) return;
+      const typedCity = normCity(parsed.city);
+      if (!known.some((c) => normCity(c) === typedCity)) return; // not finished yet: wait
+    }
+    clearTimeout(debounceTimer);
+
+    // No house number typed, but the suggestion list knows numbers for this
+    // street: the number is simply missing, don't let Swiss Post guess a building.
+    if (!parsed.house_number) {
+      const street = parsed.street.toLowerCase();
+      const streetHasNumbers = currentSuggestions.some((sg) =>
+        sg.house_number && String(sg.street).toLowerCase() === street && (!sg.zip || sg.zip === parsed.zip));
+      if (streetHasNumbers) {
+        if (trigger !== "pause") setAddressStatus("invalid", STRINGS.house_number_missing || "");
+        return;
+      }
+    }
+
+    // City missing: find the city for this zip. One hit is used, several are offered.
+    if (!parsed.city) {
+      const seqBefore = validationSeq;
+      setAddressStatus("loading", STRINGS.validating || "");
+      const cities = await lookupCitiesByZip(parsed.zip);
+      if (seqBefore !== validationSeq) return; // customer typed on meanwhile
+      if (cities.length === 1) {
+        parsed.city = cities[0];
+      } else if (cities.length > 1) {
+        const list = cities.map((city) => {
+          const item = { street: parsed.street, house_number: parsed.house_number, zip: parsed.zip, city, country: "CH", typed: true };
+          item.label = formatAddressLabel(item);
+          return item;
+        });
+        setAddressStatus("none");
+        // The customer already left the field: don't pop a list open under it.
+        if (trigger === "blur") return;
+        renderSuggestions(list);
+        cityPickerShown = true;
+        return;
+      } else {
+        if (trigger === "pause") setAddressStatus("none");
+        else setAddressStatus("invalid", STRINGS.city_missing || STRINGS.address_incomplete || "");
+        return;
+      }
+    }
+
+    parsed.label = formatAddressLabel(parsed);
+    return selectSuggestion(parsed, { keepText: true, typed: true, silent: trigger === "pause" });
+  }
+
   addressInput.addEventListener("input", () => {
+    pendingContinue = false; // the address changed: an earlier Continue click no longer applies
     ++validationSeq;
     addressValidated = false;
+    deferredLabel = "";
     setAddressStatus("none");
     clearHiddenFields();
     clearNumberChoices();
+    currentIsTyped = false;
+    cityPickerShown = false;
 
     const query = addressInput.value.trim();
     clearTimeout(debounceTimer);
+    clearTimeout(typedTimer);
 
     if (query.length < 2) {
       clearSuggestions();
@@ -541,9 +777,32 @@
     }
 
     debounceTimer = setTimeout(() => fetchSuggestions(query), 250);
+
+    // Looks like a complete address (street + postcode)? Check it once the customer pauses.
+    if (parseTypedAddress(query)) {
+      typedTimer = setTimeout(() => submitTypedAddress("pause"), TYPED_IDLE_MS);
+    }
   });
 
   addressInput.addEventListener("keydown", (e) => {
+    // Enter without a highlighted suggestion.
+    if (e.key === "Enter" && activeIndex < 0 && !e.isComposing && !addressValidated && !pendingAddress) {
+      e.preventDefault();
+      const text = addressInput.value.trim();
+      const complete = !!parseTypedAddress(text);
+      if (currentSuggestions.length && cityPickerShown) {
+        // City choices are open: highlight the first one instead of guessing.
+        activeIndex = 0;
+        Array.from(suggestBox.querySelectorAll("button")).forEach((b, i) => b.classList.toggle("active", i === 0));
+      } else if (currentSuggestions.length && !complete) {
+        // Unfinished text with a list open: Enter picks the top suggestion.
+        // A list built for older text is not trusted; wait for the fresh one.
+        if (renderedQuery === text) selectSuggestion(currentSuggestions[0]);
+      } else if (text) {
+        submitTypedAddress("enter");
+      }
+      return;
+    }
     if (!currentSuggestions.length) return;
     const buttons = Array.from(suggestBox.querySelectorAll("button"));
 
@@ -563,6 +822,38 @@
     } else if (e.key === "Escape") {
       clearSuggestions();
     }
+  });
+
+  // Clicking a suggestion must not blur the input (that would count as "done typing").
+  suggestBox.addEventListener("mousedown", (e) => e.preventDefault());
+
+  // Leaving the field without picking a suggestion: check what was typed.
+  function scheduleBlurCheck() {
+    const seqAtBlur = validationSeq;
+    setTimeout(() => {
+      // Something else happened meanwhile (suggestion picked, typing resumed).
+      if (seqAtBlur !== validationSeq) return;
+      if (addressValidated) { applyDeferredLabel(); return; }
+      if (pendingAddress) return;
+      submitTypedAddress("blur");
+    }, 200);
+  }
+
+  const insideChoices = (el) => !!el && (suggestBox.contains(el) || numberChoicesBox.contains(el));
+
+  addressInput.addEventListener("blur", (e) => {
+    // Tabbing into the suggestion / house-number buttons is not "leaving".
+    if (insideChoices(e.relatedTarget)) return;
+    scheduleBlurCheck();
+  });
+
+  // Keyboard users: once focus leaves the list (and doesn't go back to the field), it counts as leaving.
+  [suggestBox, numberChoicesBox].forEach((box) => {
+    box.addEventListener("focusout", (e) => {
+      const to = e.relatedTarget;
+      if (to === addressInput || insideChoices(to)) return;
+      scheduleBlurCheck();
+    });
   });
 
   document.addEventListener("click", (e) => {
@@ -650,20 +941,30 @@
   // ---------- Step navigation ----------
 
   /**
-   * Step 1: "Continue" is only usable once the address is verified; while the
-   * check runs it shows a spinner. Other steps: always enabled.
+   * Step 1: while the address check runs, "Continue" shows a spinner and looks
+   * disabled (aria-disabled), but it is NOT a disabled element: a click during the
+   * check is remembered and carried out when the check finishes, so it is never
+   * lost. Otherwise it stays clickable so the click can check what was typed and
+   * show exactly what is missing. Other steps: always enabled.
    */
+  function isAddressChecking() {
+    return currentStep === 1 && statusIcon.classList.contains("loading");
+  }
+
   function updateNextButton() {
-    let enabled = true;
-    let loading = false;
-    if (currentStep === 1) {
-      loading = statusIcon.classList.contains("loading");
-      enabled = addressValidated && !!hidden.house_key.value && !loading;
-    }
-    nextBtn.disabled = !enabled;
-    nextBtn.setAttribute("aria-disabled", String(!enabled));
+    const loading = isAddressChecking();
+    // index.html ships the button with the "disabled" attribute; it must never stay
+    // disabled, otherwise clicks during the check could not be remembered.
+    nextBtn.disabled = false;
+    nextBtn.setAttribute("aria-disabled", String(loading));
     nextBtn.classList.toggle("is-loading", loading);
     nextBtn.setAttribute("aria-busy", String(loading));
+
+    // Check finished and Continue was clicked meanwhile: carry on now.
+    if (!loading && pendingContinue && currentStep === 1) {
+      pendingContinue = false;
+      setTimeout(() => nextBtn.click(), 0);
+    }
   }
 
   function updateStepUI() {
@@ -710,10 +1011,14 @@
         errors.push({ input: addressInput, kind: "missing", message: STRINGS.err_pick_number });
       } else if (statusIcon.classList.contains("loading")) {
         errors.push({ input: addressInput, kind: "missing", message: STRINGS.address_checking });
-      } else if (hidden.street.value && !hidden.house_number.value.trim()) {
-        errors.push({ input: addressInput, kind: "missing", message: STRINGS.house_number_missing });
+      } else if (hidden.street.value && !hidden.house_number.value.trim() && !currentIsTyped) {
+        errors.push({
+          input: addressInput, kind: "missing", message: STRINGS.house_number_missing,
+          inline: statusMessage.classList.contains("invalid") && !!statusMessage.textContent,
+        });
       } else if (!addressHelp.hidden || statusMessage.classList.contains("invalid")) {
-        errors.push({ input: addressInput, kind: "invalid", message: STRINGS.err_address_failed });
+        // The message under the field (or the help box) already says what is wrong.
+        errors.push({ input: addressInput, kind: "invalid", message: STRINGS.err_address_failed, inline: true });
       } else {
         errors.push({ input: addressInput, kind: "missing", message: STRINGS.select_suggestion });
       }
@@ -759,12 +1064,24 @@
   }
 
   nextBtn.addEventListener("click", async () => {
-    clearFieldErrors();
-
     if (currentStep === 1) {
-      if (nextBtn.disabled || !validateStep1()) return;
-      currentStep = 2;
-      updateStepUI();
+      if (continueRunning) return;
+      if (isAddressChecking()) { pendingContinue = true; return; } // runs when the check is done
+      pendingContinue = false;
+      continueRunning = true;
+      try {
+        clearFieldErrors();
+        applyDeferredLabel();
+        // Typed address nobody has checked yet (Continue pressed right away): check it now.
+        if (!addressValidated && !pendingAddress && addressInput.value.trim()) {
+          await submitTypedAddress("enter");
+        }
+        if (!validateStep1()) return;
+        currentStep = 2;
+        updateStepUI();
+      } finally {
+        continueRunning = false;
+      }
       // Normally already prefetched (or still in flight); this only starts a
       // load if the prefetch failed or the address changed since.
       if (!pickupOptionsLoaded || pickupOptionsKey !== hidden.house_key.value) {
@@ -772,6 +1089,8 @@
       }
       return;
     }
+
+    clearFieldErrors();
 
     if (currentStep === 2) {
       if (!validateStep2()) return;
